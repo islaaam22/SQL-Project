@@ -1,0 +1,328 @@
+
+
+────────────────────────────────────────────────────────────
+  SCHEMAS (3)
+────────────────────────────────────────────────────────────
+Security  — System user accounts and audit log
+Training  — Branches, tracks, intakes, instructors,
+            students, courses, classes
+Exam      — Question pool, exams, answers, results
+
+────────────────────────────────────────────────────────────
+  TABLES (16 total)
+────────────────────────────────────────────────────────────
+
+Training.Branches
+  Stores physical branch locations. Managed by the
+  training manager. Columns: BranchID (PK), BranchName
+  (UQ), Location, IsActive, CreatedDate.
+  Filegroup: FG_UserData
+
+Training.Tracks
+  Specialization tracks belonging to a branch.
+  Each track belongs to exactly one branch.
+  UQ(TrackName, BranchID).  Filegroup: FG_UserData
+
+Training.Intakes
+  Student cohort/batch (e.g. "Intake 43"). Holds start
+  and optional end date.  Filegroup: FG_UserData
+
+Training.Instructors
+  Instructor personal and contact data. One instructor
+  can teach multiple courses across multiple classes.
+  Filegroup: FG_UserData
+
+Training.Courses
+  Course catalog with CourseName, Description, MaxDegree
+  (max exam score allowed), MinDegree (passing threshold).
+  CHECK: MinDegree >= 0 AND MaxDegree > MinDegree.
+  Filegroup: PRIMARY
+
+Training.Classes
+  Junction linking an Instructor to a Course for a
+  specific Intake + Branch + Track + AcademicYear.
+  Instructor can be changed per year (new row per year).
+  UQ constraint prevents duplicate class combinations.
+  Filegroup: FG_UserData
+
+Training.Students
+  Student personal data plus Intake, Branch, and Track
+  assignment. UQ on Email and NationalID.
+  Filegroup: FG_UserData
+
+Exam.Questions
+  Central question pool shared across all exams.
+  QuestionType: MCQ | T_F | TXT.
+  CorrectAnswer: 'True'/'False' for T_F; model text for
+  TXT; NULL for MCQ (answer in QuestionChoices).
+  Difficulty: 1=Easy, 2=Medium, 3=Hard.
+  Filegroup: FG_Questions
+
+Exam.QuestionChoices
+  Answer options for MCQ questions. IsCorrect=1 flags
+  the correct choice (exactly one per MCQ enforced in
+  usp_AddMCQChoices). Cascade-deletes with parent.
+  Filegroup: FG_Questions
+
+Exam.Exams
+  Exam header. Belongs to a Class (giving Course,
+  Instructor, Intake, Branch, Track, Year context).
+  ExamType: 'Exam' or 'Corrective'. Has date/time
+  window, TotalTimeMinutes, TotalDegree, AllowanceOptions.
+  Filegroup: FG_Exams
+
+Exam.ExamQuestions
+  Links questions to an exam with per-question Degree.
+  Trigger validates cumulative degree limits.
+  Another trigger blocks edits on published exams.
+  Filegroup: FG_Exams
+
+Exam.StudentExamAssignments
+  Controls which students may sit which exam.
+  Stores StartedAt and SubmittedAt timestamps.
+  Filegroup: FG_Exams
+
+Exam.StudentAnswers
+  One row per student × question × exam.
+  MCQ: ChoiceID (FK). T_F/TXT: AnswerText.
+  IsCorrect auto-set by trigger for MCQ/T_F; NULL for TXT
+  until instructor reviews. AwardedDegree set accordingly.
+  Filegroup: FG_Answers
+
+Exam.ExamResults
+  Summary result per student per exam assignment.
+  TotalScore, IsPassed vs. MinDegree, IsFinalized flag.
+  Stays unfinalized until all TXT answers are reviewed.
+  Filegroup: FG_Answers
+
+Security.SystemUsers
+  Application-level accounts. SHA2_256 password hash.
+  UserType: Admin | TrainingManager | Instructor | Student.
+  ReferenceID links to InstructorID or StudentID.
+  Filegroup: PRIMARY
+
+Security.AuditLog
+  Records logins, password changes, and DML events on
+  key tables (Students, Exams) with old/new values.
+  Filegroup: PRIMARY
+
+────────────────────────────────────────────────────────────
+  VIEWS (8 total)
+────────────────────────────────────────────────────────────
+
+Training.vw_StudentDetails
+  Full student profile: Students joined with Intakes,
+  Branches, Tracks. Exposes FullName, IDs and Names of
+  Intake/Branch/Track, IsActive, CreatedDate.
+
+Training.vw_InstructorClasses
+  Every class an instructor teaches with full context
+  (InstructorName, CourseName, MaxDegree, MinDegree,
+  IntakeName, BranchName, TrackName, AcademicYear).
+
+Exam.vw_ExamDetails
+  Complete exam context joining Exams with
+  vw_InstructorClasses. Adds QuestionCount derived col.
+
+Exam.vw_QuestionPool
+  All questions with CourseName, DifficultyLevel label,
+  CreatedBy instructor name, IsActive, and ChoiceCount.
+
+Exam.vw_StudentExamResults
+  Per-student per-exam results: TotalScore, MaxScore,
+  ScorePercentage, IsPassed, IsFinalized, timestamps.
+
+Exam.vw_PendingTextReview
+  TXT answers where IsCorrect IS NULL — awaiting instructor
+  manual review. Shows ModelAnswer vs StudentAnswer with
+  MaxDegree.
+
+Exam.vw_ExamStatistics
+  Aggregate per exam: TotalAssigned, TotalCompleted,
+  AverageScore, HighestScore, LowestScore, PassedCount.
+
+Exam.vw_CourseQuestionCounts
+  Per course: total active questions broken down by
+  MCQCount, TFCount, TXTCount.
+
+────────────────────────────────────────────────────────────
+  STORED PROCEDURES (25 total)
+────────────────────────────────────────────────────────────
+
+── Training Manager ──────────────────────────────────────
+
+Training.usp_AddBranch (@BranchName, @Location)
+  Adds branch; validates name uniqueness.
+
+Training.usp_EditBranch (@BranchID, [@BranchName], [@Location], [@IsActive])
+  Updates branch fields;
+
+Training.usp_AddTrack (@TrackName, @BranchID)
+  Adds track under an active branch.
+
+Training.usp_EditTrack (@TrackID, [@TrackName], [@BranchID], [@IsActive])
+  Updates track fields.
+
+Training.usp_AddIntake (@IntakeName, @StartDate, [@EndDate])
+  Adds a new intake.
+
+Training.usp_AddInstructor (@FirstName, @LastName, @Email, [@Phone])
+  Inserts instructor                             
+
+Training.usp_AddStudent (@FirstName, @LastName, @Email, [@Phone],[@DateOfBirth], [@NationalID], @IntakeID,@BranchID, @TrackID)
+  Inserts student 
+Training.usp_EditStudent (@StudentID + any optional field)
+  Updates any combination of student attributes.
+
+Training.usp_AssignInstructorToClass (@CourseID, @InstructorID,@IntakeID, @BranchID, @TrackID, @AcademicYear)
+  MERGE: inserts new class or updates existing instructor.
+
+Training.usp_SearchStudents ([@Name], [@IntakeID], [@BranchID],[@TrackID])
+  Flexible student search; all parameters optional.
+
+── Instructor ────────────────────────────────────────────
+
+Exam.usp_AddQuestion (@CourseID, @InstructorID, @QuestionText,@QuestionType, [@CorrectAnswer], [@Difficulty])
+  Adds question to pool. Validates instructor teaches
+  course and T/F answer is 'True' or 'False' and print QuestionID .
+
+Exam.usp_AddMCQChoices (@QuestionID, @Choice1Text, @Choice1Correct,@Choice2Text, @Choice2Correct, [@Choice3…], [@Choice4…])
+ Validates exactly 1 correct.
+
+
+Exam.usp_CreateExam (@ExamTitle, @ExamType, @ClassID, @InstructorID,@ExamDate, @StartTime, @EndTime, @TotalTimeMinutes,@TotalDegree, [@AllowanceOptions])
+  Creates exam. Validates instructor owns class and
+  TotalDegree ≤ course MaxDegree.
+
+Exam.usp_AddRandomQuestionsToExam (@ExamID, @InstructorID,[@MCQCount], [@TFCount], [@TXTCount],[@MCQDegree], [@TFDegree], [@TXTDegree])
+  Randomly selects questions of each type from course
+  pool using ORDER BY NEWID() and TOP().
+
+Exam.usp_AddManualQuestionToExam (@ExamID, @InstructorID,@QuestionID, @Degree)
+  Manually adds a specific question; validates same course.
+
+Exam.usp_AssignStudentsToExam (@ExamID, @InstructorID, @StudentIDs)
+  Assigns comma-separated StudentIDs via STRING_SPLIT.
+
+Exam.usp_PublishExam (@ExamID, @InstructorID)
+  Publishes exam. Validates ≥1 question AND ≥1 student.
+
+Exam.usp_ReviewTextAnswer (@AnswerID, @InstructorID,
+  @IsCorrect, @AwardedDegree)
+  Manually grades one TXT answer, then calls
+  usp_FinalizeExamResult to recalculate score.
+
+Exam.usp_FinalizeExamResult (@AssignmentID, @InstructorID)
+  MERGE into ExamResults: recalculates TotalScore,
+  sets IsPassed vs MinDegree. Marks IsFinalized=1 only
+  when zero TXT answers remain with IsCorrect IS NULL.
+
+Exam.usp_GetExamReport (@ExamID, @InstructorID)
+  Returns 3 result sets: statistics, student results,
+  and pending text reviews. Instructor access only.
+
+Exam.usp_SearchQuestions ([@CourseID], [@QuestionType],
+  [@Difficulty], [@SearchText], [@IsActive])
+  Searches question pool; all parameters optional.
+
+── Student ───────────────────────────────────────────────
+
+Exam.usp_StudentStartExam (@StudentID, @ExamID)
+  Records StartedAt. Returns questions WITHOUT answers.
+
+Exam.usp_StudentSubmitAnswer (@StudentID, @ExamID, @QuestionID,
+  [@ChoiceID], [@AnswerText])
+  Saves/updates one answer via MERGE. Re-validates time.
+
+Exam.usp_StudentSubmitExam (@StudentID, @ExamID)
+  Marks IsCompleted=1, SubmittedAt=now. Inserts initial
+  ExamResults with auto-graded score.
+
+Exam.usp_GetStudentResults (@StudentID, [@CourseID])
+  Returns all exam results for the student.
+
+── Security ──────────────────────────────────────────────
+
+Security.usp_Login (@Username, @Password)
+  Inserts AuditLog LOGIN event. Returns user context.
+
+Security.usp_ChangePassword (@UserID, @OldPassword, @NewPassword)
+ ChangePassword
+
+────────────────────────────────────────────────────────────
+  USER-DEFINED FUNCTIONS (4)
+────────────────────────────────────────────────────────────
+
+Exam.fn_CalculateStudentScore (Scalar → DECIMAL(6,2))
+  SUM of AwardedDegree for an AssignmentID where
+  AwardedDegree IS NOT NULL (excludes pending TXT).
+
+Exam.fn_CanStudentAccessExam (Scalar → BIT)
+  Returns 1 if student is assigned, not complete, exam
+  is published, and GETDATE() is within ExamDate +
+  StartTime..EndTime window.
+
+Training.fn_StudentFullName (Scalar → NVARCHAR(101))
+  Returns "FirstName LastName" for a StudentID.
+
+Training.fn_InstructorFullName (Scalar → NVARCHAR(101))
+  Returns "FirstName LastName" for an InstructorID.
+
+Exam.fn_GetCourseQuestions 
+  Returns all questions for a CourseID, optionally
+  filtered by QuestionType. Used for pool browsing.
+
+────────────────────────────────────────────────────────────
+  TRIGGERS (5 total)
+────────────────────────────────────────────────────────────
+
+Exam.trg_ExamQuestions_ValidateDegrees
+  Table: Exam.ExamQuestions | AFTER INSERT, UPDATE
+  Sums question degrees per exam; check if sum
+  exceeds course MaxDegree or exam TotalDegree.
+
+Exam.trg_StudentAnswers_AutoGrade
+  Table: Exam.StudentAnswers | AFTER INSERT
+  Auto-sets IsCorrect + AwardedDegree for MCQ (via
+  ChoiceID.IsCorrect) and T_F (text match). TXT → NULL.
+
+Training.trg_Students_Audit
+  Table: Training.Students | AFTER INSERT, UPDATE, DELETE
+  Logs all student record changes into Security.AuditLog.
+
+Exam.trg_Exams_Audit
+  Table: Exam.Exams | AFTER INSERT, UPDATE, DELETE
+  Logs exam create/update/delete with IsPublished changes.
+
+Exam.trg_ExamQuestions_NoEditPublished
+  Table: Exam.ExamQuestions | AFTER INSERT, UPDATE, DELETE
+  Blocks any modification to questions of a published
+  exam. Rolls back with descriptive error message.
+
+────────────────────────────────────────────────────────────
+  INDEXES (20+ total — selected highlights)
+────────────────────────────────────────────────────────────
+
+IX_Students_Name          (LastName, FirstName) — name search
+IX_Students_Email         — unique fast lookup
+IX_Questions_Course_Type  FILTERED(IsActive=1) — random question
+                           selection by course+type (critical perf)
+IX_Exams_Published        FILTERED(IsPublished=1) — student access
+IX_SEA_Active             FILTERED(IsCompleted=0) — active exams
+IX_SA_Pending             FILTERED(IsCorrect IS NULL) — TXT review
+IX_Choices_Question       INCLUDE(ChoiceText,IsCorrect,ChoiceOrder)
+                           — fast answer retrieval for MCQ display
+
+────────────────────────────────────────────────────────────
+  FILEGROUPS
+────────────────────────────────────────────────────────────
+PRIMARY      Courses, SystemUsers, AuditLog   100 MB / 1 GB
+FG_UserData  Branches,Tracks,Intakes,           50 MB / 500 MB
+             Instructors,Students,Classes
+FG_Questions Questions, QuestionChoices        100 MB / 1 GB
+FG_Exams     Exams, ExamQuestions,             100 MB / 1 GB
+             StudentExamAssignments
+FG_Answers   StudentAnswers, ExamResults       200 MB / 5 GB
+LOG          Transaction log                   50 MB / 2 GB
+
+
